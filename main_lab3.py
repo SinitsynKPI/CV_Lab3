@@ -1,56 +1,29 @@
-"""Лабораторна робота №3. Фільтрація та покращення якості цифрових зображень.
-
-Рівень I (група вимог 1): розвиток ЛР2 (ідентифікація НСК «Олімпійський»).
-
-Етапи:
-  1. Аналіз якості, гістограми яскравості та кольорових каналів (до/після
-     корекції кольору).
-  2. R&D: 7 комбінацій фільтрації та корекції (у т.ч. корекція кольору:
-     баланс білого "сірий світ" + CLAHE по L-каналу Lab). Оцінка контуру
-     за двома режимами порогу: фіксований (T=210) та адаптивний (відносний:
-     медіана + 0,8·(P99,5 − медіана)). Еталон контуру -- консенсус (більшість голосів) усіх комбінацій
-     або ручна маска (--ref1, --ref2); еталон НЕ збігається з жодною
-     окремою комбінацією, тому IoU не є круговим.
-  3. Негативний контроль: стадіон НЕ повинен «впізнаватися» у сторонніх
-     об'єктах (фон знімка 2, інші контури, опційно інші зображення --neg).
-  4. Верифікація на спотворених знімках (сіль-перець, гаусів шум, низький
-     контраст, JPEG) для КОЖНОЇ комбінації й обох режимів порогу, багато
-     повторів (seed), частка успішних ідентифікацій.
-
-Правило ідентифікації: D_Hu < HU_LIMIT  і  inliers >= MIN_INLIERS.
-Запуск: python main_lab3.py olympiyskiy_1.jpg olympiyskiy_2.jpg --no-show
-"""
-
 import argparse
 import csv
 import os
 
 import cv2
 import matplotlib
-
 import matplotlib.pyplot as plt
 import numpy as np
 from scipy.ndimage import fourier_gaussian
 
-# ----------------------------- Параметри -----------------------------------
-ROOF_THRESHOLD = 210      # фіксований поріг білого даху
-HU_LIMIT = 0.1            # поріг відстані Ху
-MIN_INLIERS = 15          # мінімум inliers RANSAC
-RATIO = 0.8               # ratio-тест Лоу
-RANSAC_PX = 4.0           # допуск RANSAC, px
-ROI_GROW = 25             # розширення маски ROI навколо контуру, px
-N_SEEDS = 10              # кількість повторів для випадкових спотворень
+ROOF_THRESHOLD = 210
+HU_LIMIT = 0.1
+MIN_INLIERS = 15
+RATIO = 0.8
+RANSAC_PX = 4.0
+ROI_GROW = 25
+N_SEEDS = 10
 THR_MODES = ("fixed", "rel")
 
 
-# ------------------- 1. Аналіз якості, гістограми, колір --------------------
 def image_quality_metrics(gray):
-    """Статистики яскравості, контраст Мікельсона, шум за Іммеркером."""
     g = gray.astype(np.float64)
     p1, p99 = np.percentile(g, [1, 99])
     h, w = gray.shape
     m = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], dtype=np.float64)
-    conv = cv2.filter2D(g, cv2.CV_64F, m)[1:-1, 1:-1]   # без крайових пікселів
+    conv = cv2.filter2D(g, cv2.CV_64F, m)[1:-1, 1:-1]
     sigma_n = np.sum(np.abs(conv)) * np.sqrt(0.5 * np.pi) / (
         6.0 * (w - 2) * (h - 2))
     return {
@@ -65,7 +38,6 @@ def image_quality_metrics(gray):
 
 
 def channel_means(bgr):
-    """Середні значення каналів B, G, R."""
     return [round(float(bgr[:, :, i].mean()), 1) for i in range(3)]
 
 
@@ -76,7 +48,6 @@ def psnr(ref, test):
     return float(10.0 * np.log10((255.0 ** 2) / mse))
 
 
-# ------------------------ 2. Фільтрація та корекція -------------------------
 def to_gray(img):
     return img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
@@ -99,14 +70,12 @@ def unsharp_mask(gray, sigma=1.5, amount=0.8):
 
 
 def fourier_lowpass(gray, sigma_freq=1.8):
-    """Гаусів ФНЧ у просторі Фур'є (еквівалент гаусового розмиття σ px)."""
     f = np.fft.fft2(gray.astype(np.float32))
     back = np.real(np.fft.ifft2(fourier_gaussian(f, sigma=sigma_freq)))
     return np.clip(back, 0, 255).astype(np.uint8)
 
 
 def gray_world_wb(bgr):
-    """Корекція кольору: баланс білого за гіпотезою «сірого світу»."""
     img = bgr.astype(np.float32)
     means = img.reshape(-1, 3).mean(axis=0)
     gain = means.mean() / np.maximum(means, 1e-6)
@@ -114,19 +83,16 @@ def gray_world_wb(bgr):
 
 
 def clahe_lab(bgr, clip_limit=2.5):
-    """Корекція яскравості без спотворення відтінків: CLAHE по L у Lab."""
     lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
     lab[:, :, 0] = apply_clahe(lab[:, :, 0], clip_limit)
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
 
 
 def color_correct(bgr):
-    """Повна корекція кольору: баланс білого + CLAHE(L)."""
     return clahe_lab(gray_world_wb(bgr))
 
 
 def get_enhancement_pipelines():
-    """R&D комбінації. Вхід -- BGR (uint8), вихід -- gray (uint8)."""
     bil = lambda g: cv2.bilateralFilter(g, d=7, sigmaColor=50, sigmaSpace=50)
     return {
         "1. Без фільтрації (raw)": lambda im: to_gray(im).copy(),
@@ -144,11 +110,7 @@ def get_enhancement_pipelines():
     }
 
 
-# ----------------- 3. Векторизація та ознаки ідентифікації ------------------
 def relative_threshold(gray, q=99.5, k=0.8):
-    """Адаптивний поріг, прив'язаний до розподілу яскравості самого знімка:
-    T = медіана + k·(P_q − медіана). Не залежить від того, чи розтягнула
-    корекція гістограму (CLAHE, перцентилі), на відміну від фіксованого 210."""
     med = float(np.median(gray))
     hi = float(np.percentile(gray, q))
     return med + k * (hi - med)
@@ -204,7 +166,6 @@ def roi_mask_from(mask, grow=ROI_GROW):
 
 
 def match_orb(gray1, roi1, gray2, roi2, nfeatures=2000):
-    """ORB у ROI + ratio-тест + RANSAC (афінна модель подібності)."""
     res = {"kp1": [], "kp2": [], "inliers": [], "n_good": 0, "n_inliers": 0}
     if roi1 is None or roi2 is None or not roi1.any() or not roi2.any():
         return res
@@ -231,7 +192,6 @@ def match_orb(gray1, roi1, gray2, roi2, nfeatures=2000):
 
 
 def identify(ref_enh, ref_contour, test_enh, test_contour):
-    """Правило (16). Повертає (впізнано, D_Hu, inliers, matches)."""
     hu = hu_distance(ref_contour, test_contour)
     roi1 = roi_mask_from(filled(ref_contour, ref_enh.shape))
     roi2 = roi_mask_from(filled(test_contour, test_enh.shape))
@@ -240,11 +200,7 @@ def identify(ref_enh, ref_contour, test_enh, test_contour):
     return ok, hu, m["n_inliers"], m
 
 
-# --------------------------- 4. Еталон контуру ------------------------------
 def consensus_reference(img, pipelines, mode):
-    """Еталонна маска: голосування більшості по масках усіх комбінацій.
-    Жодна окрема комбінація не є еталоном, тому IoU не дорівнює 1 за
-    побудовою."""
     shape = img.shape[:2]
     votes = np.zeros(shape, np.int32)
     for fn in pipelines.values():
@@ -264,7 +220,6 @@ def load_reference(path, img, pipelines, mode):
     return consensus_reference(img, pipelines, mode), "консенсус комбінацій"
 
 
-# ------------------------- 5. Спотворення для тесту -------------------------
 def degrade_image(img, mode, seed=42):
     rng = np.random.default_rng(seed)
     if mode == "salt_pepper":
@@ -293,9 +248,7 @@ DISTORTIONS = [
 ]
 
 
-# ---------------------------- 6. Візуалізація -------------------------------
 def save_histograms_figure(imgs, path):
-    """imgs: список (назва, gray)."""
     fig, axes = plt.subplots(2, len(imgs), figsize=(4 * len(imgs), 7))
     for i, (title, im) in enumerate(imgs):
         axes[0, i].imshow(im, cmap="gray", vmin=0, vmax=255)
@@ -361,7 +314,6 @@ def save_rnd_figure(img, pipelines, ref_mask, mode, path):
 
 
 def save_success_figure(table, filters, path):
-    """table[(distortion, filter, mode)] = частка успіхів (0..1)."""
     dnames = [d[0] for d in DISTORTIONS]
     fig, axes = plt.subplots(1, len(THR_MODES), figsize=(7 * len(THR_MODES), 5))
     axes = np.atleast_1d(axes)
@@ -384,7 +336,6 @@ def save_success_figure(table, filters, path):
 
 
 def save_example_figure(ref_enh, ref_c, rows, path):
-    """rows: список (підпис, enh, contour, hu, inliers, ok)."""
     fig, axes = plt.subplots(1, len(rows), figsize=(5 * len(rows), 4.2))
     axes = np.atleast_1d(axes)
     for ax, (label, enh, c, hu, ninl, ok) in zip(axes, rows):
@@ -407,7 +358,6 @@ def write_csv(path, rows, fields):
         w.writerows(rows)
 
 
-# ------------------------------- Основне ------------------------------------
 def fmt(x):
     return "nan" if (isinstance(x, float) and np.isnan(x)) else x
 
@@ -422,7 +372,6 @@ def run_experiment(path1, path2, out_dir="results_lab3", ref1=None,
     pipelines = get_enhancement_pipelines()
     pnames = list(pipelines)
 
-    # ---- Етап 1. Якість, гістограми, колір ----
     print("=== Етап 1. Аналіз якості вхідних знімків ===")
     q_rows = []
     for tag, im in (("Знімок 1", img1), ("Знімок 2", img2)):
@@ -453,7 +402,6 @@ def run_experiment(path1, path2, out_dir="results_lab3", ref1=None,
     save_color_figure(img1, color_correct(img1),
                       os.path.join(out_dir, "color_correction_lab3.png"))
 
-    # ---- Етап 2. R&D ----
     rnd_rows = []
     refs = {}
     for mode in THR_MODES:
@@ -487,7 +435,6 @@ def run_experiment(path1, path2, out_dir="results_lab3", ref1=None,
     write_csv(os.path.join(out_dir, "rnd_filtering.csv"), rnd_rows,
               list(rnd_rows[0].keys()))
 
-    # ---- Етап 2б. Негативний контроль ----
     print("\n=== Етап 2б. Негативний контроль (чужі об'єкти НЕ мають "
           "впізнаватися) ===")
     neg_rows = []
@@ -502,9 +449,7 @@ def run_experiment(path1, path2, out_dir="results_lab3", ref1=None,
             c1 = extract_contour(e1, mode)
             e2 = fn(img2)
             cs = sorted_contours(extract_mask(e2, mode))
-            # (а) інші контури знімка 2 (не найбільший)
             others = cs[1:4]
-            # (б) фон знімка 2: ROI без стадіону
             stadium = roi_mask_from(filled(cs[0], gray2.shape)) \
                 if cs else np.zeros(gray2.shape, np.uint8)
             bg_roi = cv2.bitwise_not(stadium)
@@ -535,7 +480,6 @@ def run_experiment(path1, path2, out_dir="results_lab3", ref1=None,
     write_csv(os.path.join(out_dir, "negative_control.csv"), neg_rows,
               list(neg_rows[0].keys()))
 
-    # ---- Етап 3. Верифікація на спотвореннях ----
     print("\n=== Етап 3. Верифікація: частка впізнань на спотвореному "
           f"знімку 2 (повторів: {N_SEEDS}) ===")
     filters = [n for n in pnames if not n.startswith("1.")]
@@ -585,7 +529,6 @@ def run_experiment(path1, path2, out_dir="results_lab3", ref1=None,
     save_success_figure(table, ["Без фільтрації"] + filters,
                         os.path.join(out_dir, "success_rates_lab3.png"))
 
-    # ---- Приклад для звіту: сіль-перець, seed=0, фіксований поріг ----
     d2 = degrade_image(img2, "salt_pepper", seed=0)
     rows = []
     for label, fname in (("Без фільтрації", pnames[0]),
